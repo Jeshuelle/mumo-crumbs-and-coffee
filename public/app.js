@@ -412,8 +412,8 @@ function readFileAsBase64(file) {
   });
 }
 
-async function submitAddProduct(e) {
-  e.preventDefault();
+// Reads the product form (used by both Add and Edit). Returns URLSearchParams, or null after showing an error.
+async function buildProductParams() {
   const options = [];
   for (const row of document.querySelectorAll('#optionRows .option-row')) {
     const label = row.querySelector('.opt-label').value.trim();
@@ -421,13 +421,13 @@ async function submitAddProduct(e) {
     if (!label && isNaN(price)) continue;
     if (!label || isNaN(price) || price <= 0) {
       showAlert('productAlert', 'Every option needs a name and a price above 0.');
-      return;
+      return null;
     }
     options.push({ label, price });
   }
   if (options.length === 0) {
     showAlert('productAlert', 'Add at least one option with a price.');
-    return;
+    return null;
   }
   const params = new URLSearchParams({
     category: document.getElementById('prodCategory').value.trim(),
@@ -439,20 +439,39 @@ async function submitAddProduct(e) {
   if (file) {
     if (file.size > 2 * 1024 * 1024) {
       showAlert('productAlert', 'Photo must be 2 MB or smaller.');
-      return;
+      return null;
     }
     try {
       params.set('imageData', await readFileAsBase64(file));
       params.set('imageName', file.name);
     } catch (err) {
       showAlert('productAlert', err.message);
-      return;
+      return null;
     }
   }
+  return params;
+}
+
+async function submitAddProduct(e) {
+  e.preventDefault();
+  const params = await buildProductParams();
+  if (!params) return;
   const res = await fetch('/api/admin/product/add', { method: 'POST', body: params });
   const data = await res.json();
   if (data.ok) window.location.reload();
   else showAlert('productAlert', data.error || 'Could not add the product.');
+}
+
+async function submitEditProduct(e) {
+  e.preventDefault();
+  const params = await buildProductParams();
+  if (!params) return;
+  params.set('id', document.getElementById('prodId').value);
+  if (document.getElementById('prodRemoveImage')?.checked) params.set('removeImage', '1');
+  const res = await fetch('/api/admin/product/update', { method: 'POST', body: params });
+  const data = await res.json();
+  if (data.ok) window.location.href = '/admin/products';
+  else showAlert('productAlert', data.error || 'Could not save the changes.');
 }
 
 async function deleteProduct(id, name) {

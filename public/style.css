@@ -285,3 +285,9 @@ footer {
 
 /* ---------- Search scroll offset (sticky header) ---------- */
 .product-card, .category-block { scroll-margin-top:100px; }
+
+/* ---------- Edit product ---------- */
+.edit-photo { display:flex; align-items:center; gap:16px; margin-bottom:12px; }
+.edit-photo .thumb { width:90px; height:90px; }
+.check-row { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:bold; }
+.admin-actions a.btn { text-decoration:none; }

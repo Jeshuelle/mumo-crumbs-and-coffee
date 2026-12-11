@@ -52,6 +52,7 @@ public class MumoServer {
         server.createContext("/api/order-status", MumoServer::handleMyOrderStatuses);
         server.createContext("/api/admin/product/add", MumoServer::handleProductAdd);
         server.createContext("/api/admin/product/delete", MumoServer::handleProductDelete);
+        server.createContext("/api/admin/product/update", MumoServer::handleProductUpdate);
         server.createContext("/public/", MumoServer::handleStatic);
         server.createContext("/images/", MumoServer::handleStatic);
         server.createContext("/style.css", MumoServer::handleStatic);
@@ -91,6 +92,7 @@ public class MumoServer {
             case "/profile": if(u==null){redirect(ex,"/login");return;} if(u.isAdmin){redirect(ex,"/admin");return;} sendHtml(ex,renderProfilePage(u)); break;
             case "/admin": if(u==null||!u.isAdmin){redirect(ex,"/");return;} sendHtml(ex,renderAdminPage(u)); break;
             case "/admin/products": if(u==null||!u.isAdmin){redirect(ex,"/");return;} sendHtml(ex,renderProductsAdminPage(u)); break;
+            case "/admin/products/edit": if(u==null||!u.isAdmin){redirect(ex,"/");return;} sendHtml(ex,renderProductEditPage(u,queryParam(ex,"id"))); break;
             default: sendHtml(ex,layout("Not Found",u,"<section class='panel'><h2>404 - Page Not Found</h2><a class='btn' href='/'>Back to menu</a></section>"));
         }
     }
@@ -202,8 +204,9 @@ public class MumoServer {
         return layout("Admin",u,"<p class='eyebrow'>STORE MANAGEMENT</p><h1>All orders</h1><p class='muted'>"+count+" order(s) · "+pending+" pending</p>"+table);
     }
 
-    private static String optionRowHtml(String label){
-        return "<div class='option-row'><input class='opt-label' placeholder='Option (e.g. Regular, Hot 12oz)' maxlength='40' value='"+esc(label)+"'><input class='opt-price' type='number' min='0.01' step='0.01' placeholder='Price'><button type='button' class='btn btn-small btn-light' onclick='removeOptionRow(this)' aria-label='Remove option'>&times;</button></div>";
+    private static String optionRowHtml(String label){return optionRowHtml(label,"");}
+    private static String optionRowHtml(String label,String price){
+        return "<div class='option-row'><input class='opt-label' placeholder='Option (e.g. Regular, Hot 12oz)' maxlength='40' value='"+esc(label)+"'><input class='opt-price' type='number' min='0.01' step='0.01' placeholder='Price' value='"+esc(price)+"'><button type='button' class='btn btn-small btn-light' onclick='removeOptionRow(this)' aria-label='Remove option'>&times;</button></div>";
     }
 
     private static String renderProductsAdminPage(UserSession u){
@@ -220,8 +223,8 @@ public class MumoServer {
                 for(Map.Entry<String,Double> e:parsePrices(r.getString("prices_json")).entrySet())opts.append("<span class='opt-chip'>").append(esc(e.getKey())).append(" · ₱").append(money(e.getValue())).append("</span>");
                 rows.append("<tr><td>").append(image.isEmpty()?"<div class='thumb thumb-empty'>MUMO</div>":"<img class='thumb' src='"+esc(image)+"' alt=''>")
                     .append("</td><td><b>").append(esc(r.getString("name"))).append("</b><br><small class='muted'>").append(esc(nullToEmpty(r.getString("description")))).append("</small></td><td>")
-                    .append(esc(cat)).append("</td><td>").append(opts).append("</td><td><button class='btn btn-small btn-danger' onclick='deleteProduct(")
-                    .append(r.getInt("id")).append(", ").append(esc(js(r.getString("name")))).append(")'>Delete</button></td></tr>");
+                    .append(esc(cat)).append("</td><td>").append(opts).append("</td><td><div class='admin-actions'><button class='btn btn-small btn-light' type='button' onclick=\"window.location.href='/admin/products/edit?id=").append(r.getInt("id")).append("'\">Edit</button><button class='btn btn-small btn-danger' onclick='deleteProduct(")
+                    .append(r.getInt("id")).append(", ").append(esc(js(r.getString("name")))).append(")'>Delete</button></div></td></tr>");
             }
         }catch(Exception e){return layout("Products",u,"<div class='panel'>Could not load products: "+esc(e.getMessage())+"</div>");}
         for(String cat:seen)cats.append("<option value='").append(esc(cat)).append("'>");
@@ -283,6 +286,113 @@ public class MumoServer {
         return sb.append('}').toString();
     }
 
+    private static String queryParam(HttpExchange ex,String key){
+        String q=ex.getRequestURI().getRawQuery();
+        if(q==null)return "";
+        for(String part:q.split("&")){String[] kv=part.split("=",2);if(kv.length==2&&kv[0].equals(key))return URLDecoder.decode(kv[1],StandardCharsets.UTF_8);}
+        return "";
+    }
+
+    /** Saves an uploaded product photo to public/images and returns its web path, or "" if no photo was sent. */
+    private static String saveProductImage(Map<String,String> b){
+        String imageData=b.getOrDefault("imageData","");
+        if(imageData.isEmpty())return "";
+        String fileName=b.getOrDefault("imageName","");
+        String ext=fileName.lastIndexOf('.')>=0?fileName.substring(fileName.lastIndexOf('.')+1).toLowerCase(Locale.ROOT):"";
+        if(!Set.of("png","jpg","jpeg","webp","gif").contains(ext))throw new IllegalArgumentException("Photo must be a PNG, JPG, WEBP or GIF image.");
+        try{
+            byte[] bytes=Base64.getDecoder().decode(imageData);
+            if(bytes.length>2*1024*1024)throw new IllegalArgumentException("Photo must be 2 MB or smaller.");
+            Files.createDirectories(Paths.get("public","images"));
+            String saved="p"+System.currentTimeMillis()+"."+ext;
+            Files.write(Paths.get("public","images",saved),bytes);
+            return "/images/"+saved;
+        }catch(IOException|IllegalArgumentException e){
+            if(e instanceof IllegalArgumentException&&e.getMessage()!=null&&e.getMessage().startsWith("Photo must be"))throw (IllegalArgumentException)e;
+            throw new IllegalArgumentException("Could not save the photo. Try a different image.");
+        }
+    }
+
+    /** Removes an old photo, but only one that this admin page created (never your original menu photos). */
+    private static void deleteOldProductImage(String path){
+        if(path==null||!path.startsWith("/images/p")||path.contains(".."))return;
+        try{Files.deleteIfExists(Paths.get("public","images",path.substring("/images/".length())));}catch(IOException ignored){}
+    }
+
+    private static String renderProductEditPage(UserSession u,String idText){
+        int id;
+        try{id=Integer.parseInt(idText.trim());}catch(NumberFormatException e){return layout("Products",u,"<div class='panel'><p>That product could not be found.</p><a class='btn' href='/admin/products'>Back to products</a></div>");}
+        StringBuilder cats=new StringBuilder();
+        String category="",name="",desc="",image="",prices="";
+        boolean found=false;
+        try(Connection c=getConn()){
+            try(PreparedStatement p=c.prepareStatement("SELECT * FROM products WHERE id=?")){
+                p.setInt(1,id);
+                try(ResultSet r=p.executeQuery()){
+                    if(r.next()){found=true;category=r.getString("category");name=r.getString("name");desc=nullToEmpty(r.getString("description"));image=nullToEmpty(r.getString("image"));prices=nullToEmpty(r.getString("prices_json"));}
+                }
+            }
+            if(found)try(Statement st=c.createStatement();ResultSet r=st.executeQuery("SELECT DISTINCT category FROM products ORDER BY category")){
+                while(r.next())cats.append("<option value='").append(esc(r.getString(1))).append("'>");
+            }
+        }catch(Exception e){return layout("Products",u,"<div class='panel'>Could not load the product: "+esc(e.getMessage())+"</div>");}
+        if(!found)return layout("Products",u,"<div class='panel'><p>That product could not be found. It may have been deleted.</p><a class='btn' href='/admin/products'>Back to products</a></div>");
+        StringBuilder rows=new StringBuilder();
+        for(Map.Entry<String,Double> e:parsePrices(prices).entrySet())rows.append(optionRowHtml(e.getKey(),String.format(Locale.ROOT,"%.2f",e.getValue())));
+        if(rows.length()==0)rows.append(optionRowHtml("Regular"));
+        String shown=normalizeImg(image);
+        String photo=shown.isEmpty()?"<p class='muted small'>No photo yet.</p>":"<div class='edit-photo'><img class='thumb' src='"+esc(shown)+"' alt=''><label class='check-row'><input type='checkbox' id='prodRemoveImage'> Remove current photo</label></div>";
+        String form="<section class='panel'><h2 class='panel-title'>Edit product</h2><div id='productAlert' class='alert hidden'></div><form onsubmit='submitEditProduct(event)'>"
+            +"<input type='hidden' id='prodId' value='"+id+"'>"
+            +"<div class='form-grid'><label>Category<input id='prodCategory' list='categoryList' required maxlength='80' value='"+esc(category)+"'></label>"
+            +"<label>Product name<input id='prodName' required maxlength='160' value='"+esc(name)+"'></label></div><datalist id='categoryList'>"+cats+"</datalist>"
+            +"<label>Description (optional)<textarea id='prodDesc' rows='2' maxlength='300'>"+esc(desc)+"</textarea></label>"
+            +"<p class='field-title'>Photo</p>"+photo
+            +"<label>Upload a new photo (optional, up to 2 MB)<input id='prodImage' type='file' accept='image/png,image/jpeg,image/webp,image/gif'></label>"
+            +"<p class='field-title'>Options &amp; prices</p><div id='optionRows'>"+rows+"</div>"
+            +"<button type='button' class='btn btn-small btn-light' onclick='addOptionRow()'>+ Add option</button>"
+            +"<p class='muted small'>Changing prices only affects new orders. Past orders keep the price they were placed at.</p>"
+            +"<div class='admin-actions'><button class='btn' type='submit'>Save changes</button><a class='btn btn-light' href='/admin/products'>Cancel</a></div></form></section>";
+        return layout("Products",u,"<p class='eyebrow'>STORE MANAGEMENT</p><h1>Edit product</h1>"+form);
+    }
+
+    private static void handleProductUpdate(HttpExchange ex)throws IOException{
+        if(!post(ex))return;
+        UserSession u=getSession(ex);
+        if(u==null||!u.isAdmin){sendJson(ex,403,errorJson("Administrator access required."));return;}
+        Map<String,String> b=parseForm(readBody(ex));
+        int id;
+        try{id=Integer.parseInt(b.getOrDefault("id","").trim());}catch(NumberFormatException e){sendJson(ex,400,errorJson("Product not found."));return;}
+        String category=b.getOrDefault("category","").replaceAll("[{}]","").trim();
+        String name=b.getOrDefault("name","").replaceAll("[{}]","").trim();
+        String desc=b.getOrDefault("description","").trim();
+        if(category.isEmpty()||category.length()>80||name.isEmpty()||name.length()>160){sendJson(ex,400,errorJson("Enter a category (up to 80 characters) and a product name (up to 160 characters)."));return;}
+        if(desc.length()>300)desc=desc.substring(0,300);
+        Map<String,Double> opts;
+        try{opts=parseOptions(b.get("options"));}catch(IllegalArgumentException e){sendJson(ex,400,errorJson(e.getMessage()));return;}
+        String newImage;
+        try{newImage=saveProductImage(b);}catch(IllegalArgumentException e){sendJson(ex,400,errorJson(e.getMessage()));return;}
+        try(Connection c=getConn()){
+            String oldImage=null;
+            try(PreparedStatement p=c.prepareStatement("SELECT image FROM products WHERE id=?")){
+                p.setInt(1,id);
+                try(ResultSet r=p.executeQuery()){
+                    if(!r.next()){deleteOldProductImage(newImage);sendJson(ex,404,errorJson("That product no longer exists."));return;}
+                    oldImage=nullToEmpty(r.getString("image"));
+                }
+            }
+            String image=oldImage;
+            if(!newImage.isEmpty())image=newImage;
+            else if("1".equals(b.get("removeImage")))image="";
+            try(PreparedStatement p=c.prepareStatement("UPDATE products SET category=?,name=?,description=?,image=?,prices_json=? WHERE id=?")){
+                p.setString(1,category);p.setString(2,name);p.setString(3,desc);p.setString(4,image);p.setString(5,buildPricesJson(opts));p.setInt(6,id);
+                p.executeUpdate();
+            }
+            if(!image.equals(oldImage))deleteOldProductImage(oldImage);
+        }catch(Exception e){sendJson(ex,500,errorJson("Could not update the product. Check your database connection."));return;}
+        sendJson(ex,200,"{\"ok\":true}");
+    }
+
     private static void handleProductAdd(HttpExchange ex)throws IOException{
         if(!post(ex))return;
         UserSession u=getSession(ex);
@@ -295,21 +405,8 @@ public class MumoServer {
         if(desc.length()>300)desc=desc.substring(0,300);
         Map<String,Double> opts;
         try{opts=parseOptions(b.get("options"));}catch(IllegalArgumentException e){sendJson(ex,400,errorJson(e.getMessage()));return;}
-        String imagePath="";
-        String imageData=b.getOrDefault("imageData","");
-        if(!imageData.isEmpty()){
-            String fileName=b.getOrDefault("imageName","");
-            String ext=fileName.lastIndexOf('.')>=0?fileName.substring(fileName.lastIndexOf('.')+1).toLowerCase(Locale.ROOT):"";
-            if(!Set.of("png","jpg","jpeg","webp","gif").contains(ext)){sendJson(ex,400,errorJson("Photo must be a PNG, JPG, WEBP or GIF image."));return;}
-            try{
-                byte[] bytes=Base64.getDecoder().decode(imageData);
-                if(bytes.length>2*1024*1024){sendJson(ex,400,errorJson("Photo must be 2 MB or smaller."));return;}
-                Files.createDirectories(Paths.get("public","images"));
-                String saved="p"+System.currentTimeMillis()+"."+ext;
-                Files.write(Paths.get("public","images",saved),bytes);
-                imagePath="/images/"+saved;
-            }catch(IllegalArgumentException|IOException e){sendJson(ex,400,errorJson("Could not save the photo. Try a different image."));return;}
-        }
+        String imagePath;
+        try{imagePath=saveProductImage(b);}catch(IllegalArgumentException e){sendJson(ex,400,errorJson(e.getMessage()));return;}
         try(Connection c=getConn();PreparedStatement p=c.prepareStatement("INSERT INTO products(category,name,description,image,prices_json) VALUES(?,?,?,?,?)")){
             p.setString(1,category);p.setString(2,name);p.setString(3,desc);p.setString(4,imagePath);p.setString(5,buildPricesJson(opts));
             p.executeUpdate();
