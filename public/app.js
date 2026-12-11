@@ -113,12 +113,21 @@ function toggleDeliveryFields() {
   const val = document.getElementById('chkFulfillment').value;
   document.getElementById('pickupInfoBox').classList.toggle('hidden', val === 'Delivery');
   document.getElementById('deliveryAddressBox').classList.toggle('hidden', val !== 'Delivery');
+  syncPaymentOptions();
   renderBag();
 }
 
-function togglePaymentRef() {
-  const val = document.getElementById('chkPayment').value;
-  document.getElementById('paymentRefBox').classList.toggle('hidden', val === 'Cash');
+// Cash is only available for pickup; delivery orders must use online payment.
+function syncPaymentOptions() {
+  const fulfillment = document.getElementById('chkFulfillment');
+  const payment = document.getElementById('chkPayment');
+  if (!fulfillment || !payment) return;
+  const delivery = fulfillment.value === 'Delivery';
+  const cash = Array.from(payment.options).find(o => o.value === 'Cash');
+  if (cash) cash.disabled = delivery;
+  if (delivery) payment.value = 'GCash';
+  const note = document.getElementById('onlinePayNote');
+  if (note) note.classList.toggle('hidden', !delivery);
 }
 
 let menuScrollTimer = null;
@@ -181,21 +190,22 @@ function filterAdminRows() {
 
 // ---------- Phone numbers (+63 and exactly 10 digits) ----------
 function digitsOnly(input) {
-  input.value = input.value.replace(/\D/g, '').slice(0, 10);
+  // digits only, and the number must start with 9 (a leading 0 is removed)
+  input.value = input.value.replace(/\D/g, '').replace(/^[^9]+/, '').slice(0, 10);
 }
 
 function localPhone(value) {
   let d = String(value || '').replace(/\D/g, '');
   if (d.length === 12 && d.startsWith('63')) d = d.slice(2);
   else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
-  return d.length === 10 ? d : '';
+  return d.length === 10 && d.startsWith('9') ? d : '';
 }
 
 // Returns "+63XXXXXXXXXX", or null (and shows a message) if the number is not exactly 10 digits.
 function readPhone(inputId, alertId) {
   const digits = (document.getElementById(inputId).value || '').replace(/\D/g, '');
-  if (digits.length !== 10) {
-    const msg = 'Mobile number must be exactly 10 digits after +63 (for example 9171234567).';
+  if (!/^9\d{9}$/.test(digits)) {
+    const msg = 'Mobile number must be exactly 10 digits and start with 9 (for example 9171234567).';
     if (alertId && document.getElementById(alertId)) showAlert(alertId, msg);
     else alert(msg);
     document.getElementById(inputId).focus();
@@ -225,7 +235,6 @@ async function placeOrder() {
     fulfillment: document.getElementById('chkFulfillment').value,
     address: document.getElementById('chkAddress').value,
     payment: document.getElementById('chkPayment').value,
-    ref: document.getElementById('chkRef').value,
     subtotal: subtotal.toFixed(2),
     items: JSON.stringify(bag)
   });
