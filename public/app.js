@@ -403,6 +403,33 @@ function removeOptionRow(btn) {
   btn.closest('.option-row').remove();
 }
 
+// Shrinks a photo to at most 900 px and saves it as JPEG, so uploads stay small and fast.
+function resizeImageToJpegBase64(file, maxSide = 900, quality = 0.85) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL('image/jpeg', quality).split(',')[1] || '');
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Could not read that image. Try a PNG or JPG file.'));
+    };
+    img.src = url;
+  });
+}
+
 function readFileAsBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -437,13 +464,13 @@ async function buildProductParams() {
   });
   const file = document.getElementById('prodImage').files[0];
   if (file) {
-    if (file.size > 2 * 1024 * 1024) {
-      showAlert('productAlert', 'Photo must be 2 MB or smaller.');
+    if (file.size > 15 * 1024 * 1024) {
+      showAlert('productAlert', 'Photo must be 15 MB or smaller.');
       return null;
     }
     try {
-      params.set('imageData', await readFileAsBase64(file));
-      params.set('imageName', file.name);
+      params.set('imageData', await resizeImageToJpegBase64(file));
+      params.set('imageName', 'photo.jpg');
     } catch (err) {
       showAlert('productAlert', err.message);
       return null;
@@ -472,6 +499,18 @@ async function submitEditProduct(e) {
   const data = await res.json();
   if (data.ok) window.location.href = '/admin/products';
   else showAlert('productAlert', data.error || 'Could not save the changes.');
+}
+
+async function importMenu() {
+  const file = document.getElementById('menuFile')?.files[0];
+  if (!file) { showAlert('productAlert', 'Choose a menu file first.'); return; }
+  const text = await file.text();
+  const res = await fetch('/api/admin/product/import', { method: 'POST', body: new URLSearchParams({ data: text }) });
+  const data = await res.json();
+  if (data.ok) {
+    alert('Menu loaded. Added: ' + data.added + ', already there: ' + data.skipped + ', invalid lines: ' + data.invalid + '.');
+    window.location.reload();
+  } else showAlert('productAlert', data.error || 'Could not load the menu file.');
 }
 
 async function deleteProduct(id, name) {
