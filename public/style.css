@@ -48,17 +48,20 @@ a { color:var(--ink); }
   border-bottom:2px solid rgba(17,17,17,.15);
 }
 .bag-button {
-  display:inline-flex; align-items:center; gap:8px; padding:11px 16px; cursor:pointer;
+  position:relative; display:inline-flex; align-items:center; justify-content:center; padding:11px 13px; cursor:pointer;
   background:var(--ink); color:#fff; border:3px solid var(--ink);
   font-family:"Arial Black", Arial, sans-serif; font-size:12px;
   transition:background-color .18s ease, color .18s ease;
 }
 .bag-button:hover { background:#fff; color:var(--ink); }
-.bag-button b {
-  display:inline-flex; align-items:center; justify-content:center; min-width:22px; height:22px; padding:0 6px;
-  border-radius:999px; background:#fff; color:var(--ink); border:2px solid var(--ink); font-size:11px;
-}
 .bag-button:hover b { background:var(--ink); color:#fff; }
+/* the quantity sits on top of the bag's corner */
+.bag-button b {
+  position:absolute; top:-11px; right:-11px; z-index:1;
+  display:inline-flex; align-items:center; justify-content:center; min-width:22px; height:22px; padding:0 5px;
+  border-radius:999px; background:#fff; color:var(--ink); border:2px solid var(--ink); font-size:11px; line-height:1;
+  transition:background-color .18s ease, color .18s ease;
+}
 .welcome { margin:0 0 6px; font-size:13px; font-weight:bold; }
 
 /* ---------- Buttons ---------- */
@@ -291,3 +294,17 @@ footer {
 .edit-photo .thumb { width:90px; height:90px; }
 .check-row { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:bold; }
 .admin-actions a.btn { text-decoration:none; }
+
+
+/* ---------- Best seller banner + Google check ---------- */
+.product-media { position:relative; }
+.best-banner {
+  position:absolute; top:0; left:0; z-index:2; padding:5px 10px; background:var(--ink); color:#fff;
+  font-family:"Arial Black", Arial, sans-serif; font-size:10px; letter-spacing:1.5px; text-transform:uppercase;
+}
+html { scroll-behavior:smooth; }
+.google-box { margin:0 0 16px; padding:14px; border:2px dashed rgba(17,17,17,.35); background:rgba(255,255,255,.6); }
+.google-box p { margin:4px 0 10px; }
+.google-status { min-height:18px; margin:8px 0 0 !important; font-size:12px; font-weight:bold; }
+.google-status.ok { color:#1a7f37; }
+.google-status.bad { color:#b3261e; }

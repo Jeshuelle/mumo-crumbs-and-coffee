@@ -308,10 +308,58 @@ async function submitLogin(e) {
   } else showAlert('authAlert', data.error || 'Login failed.');
 }
 
+// ---------- Google check on the registration page ----------
+let googleCredential = '';
+
+function decodeGoogleToken(token) {
+  const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+  const json = decodeURIComponent(atob(part).split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join(''));
+  return JSON.parse(json);
+}
+
+function onGoogleSignIn(response) {
+  const status = document.getElementById('googleStatus');
+  try {
+    const info = decodeGoogleToken(response.credential);
+    googleCredential = response.credential;
+    const email = document.getElementById('regEmail');
+    email.value = info.email || '';
+    email.removeAttribute('onfocus');
+    email.setAttribute('readonly', 'readonly');
+    const name = document.getElementById('regName');
+    if (!name.value && info.name) name.value = info.name;
+    if (status) { status.className = 'google-status ok'; status.textContent = 'Verified with Google: ' + info.email; }
+  } catch (err) {
+    googleCredential = '';
+    if (status) { status.className = 'google-status bad'; status.textContent = 'Could not read the Google sign-in. Please try again.'; }
+  }
+}
+
+function initGoogleRegister() {
+  const box = document.getElementById('googleBox');
+  if (!box) return;
+  const status = document.getElementById('googleStatus');
+  const script = document.createElement('script');
+  script.src = 'https://accounts.google.com/gsi/client';
+  script.async = true;
+  script.onload = () => {
+    google.accounts.id.initialize({ client_id: box.dataset.clientId, callback: onGoogleSignIn });
+    google.accounts.id.renderButton(document.getElementById('googleButton'), { theme: 'outline', size: 'large', text: 'signup_with', shape: 'rectangular' });
+  };
+  script.onerror = () => { if (status) { status.className = 'google-status bad'; status.textContent = 'Could not load Google. Check your internet connection and refresh.'; } };
+  document.head.appendChild(script);
+}
+initGoogleRegister();
+
 async function submitRegister(e) {
   e.preventDefault();
   const phone = readPhone('regPhone', 'authAlert');
   if (!phone) return;
+  const googleBox = document.getElementById('googleBox');
+  if (googleBox && !googleCredential) {
+    showAlert('authAlert', 'Please verify your Google account first (Step 1).');
+    return;
+  }
   const params = new URLSearchParams({
     name: document.getElementById('regName').value,
     email: document.getElementById('regEmail').value,
@@ -319,6 +367,7 @@ async function submitRegister(e) {
     address: document.getElementById('regAddress').value,
     password: document.getElementById('regPassword').value
   });
+  if (googleCredential) params.set('google_credential', googleCredential);
   const res = await fetch('/api/register', { method: 'POST', body: params });
   const data = await res.json();
   if (data.ok) {

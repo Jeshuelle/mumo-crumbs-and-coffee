@@ -2,7 +2,12 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.*;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
@@ -23,6 +28,8 @@ public class MumoServer {
     private static final String DB_PASS = cfg("DB_PASSWORD", "db.password", "");
     private static final String STORE_ADDRESS = "Unofficial Mumo - Crumbs and Coffee, Marikina City";
     private static final int PORT = envInt("PORT", 8080);
+    /** Google sign-in client ID. Leave empty to turn the Google check off. */
+    private static final String GOOGLE_CLIENT_ID = cfg("GOOGLE_CLIENT_ID", "google.client.id", "");
     private static final String BAG_ICON = "<svg class='bag-icon' viewBox='0 0 24 24' width='22' height='22' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z'/><path d='M3 6h18'/><path d='M16 10a4 4 0 0 1-8 0'/></svg>";
     private static final Map<String, long[]> LOGIN_FAILS = new ConcurrentHashMap<>();
     private static final List<String> ORDER_STATUSES = List.of("Pending", "Preparing", "Ready for Pickup", "Handed to Rider", "Delivered", "Completed", "Cancelled");
@@ -167,24 +174,64 @@ public class MumoServer {
         if(groups.isEmpty()) h.append("<div class='empty-state'>No products found. Add products to the <b>products</b> table to display your menu.</div>");
         for(Map.Entry<String,List<Map<String,String>>> g:groups.entrySet()){
             h.append("<section class='category-block'><h3>").append(esc(g.getKey())).append("</h3><div class='product-grid'>");
-            for(Map<String,String> p:g.getValue()){
-                Map<String,Double> prices=parsePrices(p.get("prices_json")); if(prices.isEmpty())prices.put("Regular",0.0);
-                String image=normalizeImg(p.get("image")); double first=prices.values().iterator().next();
-                h.append("<article class='product-card' data-cat='").append(esc(g.getKey().toLowerCase())).append("' data-name='").append(esc(p.get("name").toLowerCase())).append("' data-desc='").append(esc(nullToEmpty(p.get("description")).toLowerCase())).append("'>");
-                if(!image.isEmpty())h.append("<img class='product-image' src='").append(esc(image)).append("' alt='").append(esc(p.get("name"))).append("' onerror=\"this.style.display='none'\">");
-                else h.append("<div class='product-placeholder'>MUMO</div>");
-                h.append("<div class='product-info'><p class='eyebrow'>").append(esc(g.getKey())).append("</p><h4>").append(esc(p.get("name"))).append("</h4><p class='description'>").append(esc(p.get("description"))).append("</p><div class='product-bottom'>");
-                if(prices.size()>1){h.append("<select id='size-").append(p.get("id")).append("' class='size-select' onchange='updateCardPrice(").append(p.get("id")).append(")'>");for(Map.Entry<String,Double> pr:prices.entrySet())h.append("<option value='").append(esc(pr.getKey())).append("' data-price='").append(pr.getValue()).append("'>").append(esc(pr.getKey())).append(" · ₱").append(money(pr.getValue())).append("</option>");h.append("</select>");}
-                else {String size=prices.keySet().iterator().next();h.append("<input type='hidden' id='size-").append(p.get("id")).append("' value='").append(esc(size)).append("' data-price='").append(first).append("'>");}
-                h.append("<strong id='price-").append(p.get("id")).append("'>₱").append(money(first)).append("</strong></div><button class='add-button' type='button' onclick=\"addCardToBag(").append(p.get("id")).append(", ").append(esc(js(p.get("name")))).append(", ").append(esc(js(image))).append(")\">Add to bag +</button></div></article>");
-            }
+            for(Map<String,String> p:g.getValue())h.append(productCardHtml(p,g.getKey()));
             h.append("</div></section>");
         }
         h.append("</section>"); return layout("Menu",u,h.toString());
     }
 
+    /** Products that get the black "BEST SELLER" banner. Matched by name (capital letters and spaces do not matter). */
+    private static final Set<String> BEST_SELLERS = new HashSet<>(Arrays.asList(
+        "orange americano","spanish latte","mumo blend","matcha latte","basil honey citron","coco blue sky",
+        "salted caramel","chips and coffee","ube cheesecake frappe","coffee jelly tiramisu","cheesy beef lasagna",
+        "brigadeiro","cloud cake","chips and nuts","oatmeal revel","classic burnt","ube parmesan"));
+    private static String nameKey(String n){return n==null?"":n.toLowerCase().replace("&","and").replaceAll("[^a-z0-9]+"," ").trim();}
+
+    /** One product card. */
+    private static String productCardHtml(Map<String,String> p,String category){
+        Map<String,Double> prices=parsePrices(p.get("prices_json")); if(prices.isEmpty())prices.put("Regular",0.0);
+        String image=normalizeImg(p.get("image")); double first=prices.values().iterator().next();
+        boolean best=BEST_SELLERS.contains(nameKey(p.get("name")));
+        StringBuilder h=new StringBuilder();
+        h.append("<article class='product-card' data-cat='").append(esc(category.toLowerCase())).append("' data-name='").append(esc(p.get("name").toLowerCase())).append("' data-desc='").append(esc(nullToEmpty(p.get("description")).toLowerCase())).append("'>");
+        h.append("<div class='product-media'>");
+        if(best)h.append("<span class='best-banner'>Best Seller</span>");
+        if(!image.isEmpty())h.append("<img class='product-image' src='").append(esc(image)).append("' alt='").append(esc(p.get("name"))).append("' onerror=\"this.style.display='none'\">");
+        else h.append("<div class='product-placeholder'>MUMO</div>");
+        h.append("</div>");
+        h.append("<div class='product-info'><p class='eyebrow'>").append(esc(category)).append("</p><h4>").append(esc(p.get("name"))).append("</h4><p class='description'>").append(esc(p.get("description"))).append("</p><div class='product-bottom'>");
+        String id=p.get("id");
+        if(prices.size()>1){h.append("<select id='size-").append(id).append("' class='size-select' onchange='updateCardPrice(").append(id).append(")'>");for(Map.Entry<String,Double> pr:prices.entrySet())h.append("<option value='").append(esc(pr.getKey())).append("' data-price='").append(pr.getValue()).append("'>").append(esc(pr.getKey())).append(" · ₱").append(money(pr.getValue())).append("</option>");h.append("</select>");}
+        else {String size=prices.keySet().iterator().next();h.append("<input type='hidden' id='size-").append(id).append("' value='").append(esc(size)).append("' data-price='").append(first).append("'>");}
+        h.append("<strong id='price-").append(id).append("'>₱").append(money(first)).append("</strong></div><button class='add-button' type='button' onclick=\"addCardToBag(").append(id).append(", ").append(esc(js(p.get("name")))).append(", ").append(esc(js(image))).append(")\">Add to bag +</button></div></article>");
+        return h.toString();
+    }
+
     private static String renderLoginPage(){return layout("Login",null,"<section class='auth-wrap'><form class='panel auth-panel' onsubmit='submitLogin(event)'><p class='eyebrow'>WELCOME BACK</p><h1>Sign in</h1><div id='authAlert' class='alert hidden'></div><label>Email<input id='loginEmail' type='email' required></label><label>Password<input id='loginPassword' type='password' required></label><button class='btn full' type='submit'>Login</button><p class='form-foot'>New to Mumo? <a href='/register'>Create an account</a></p></form></section>");}
-    private static String renderRegisterPage(){return layout("Register",null,"<section class='auth-wrap'><form class='panel auth-panel' autocomplete='off' onsubmit='submitRegister(event)'><p class='eyebrow'>JOIN THE MUMO COMMUNITY</p><h1>Create account</h1><div id='authAlert' class='alert hidden'></div><label>Full name<input id='regName' required maxlength='120'></label><label>Email<input id='regEmail' name='mumo-new-email' type='email' autocomplete='off' readonly onfocus=\"this.removeAttribute('readonly')\" required></label><label>Mobile number"+phoneField("regPhone","")+"</label><label>Default delivery address<textarea id='regAddress' rows='2'></textarea></label><label>Password (at least 6 characters)<input id='regPassword' name='mumo-new-password' type='password' minlength='6' autocomplete='new-password' readonly onfocus=\"this.removeAttribute('readonly')\" required></label><button class='btn full' type='submit'>Create account</button><p class='form-foot'>Already registered? <a href='/login'>Sign in</a></p></form></section>");}
+    private static String renderRegisterPage(){
+        String google=GOOGLE_CLIENT_ID.isEmpty()?"":"<div id='googleBox' class='google-box' data-client-id='"+esc(GOOGLE_CLIENT_ID)+"'><b>Step 1: Verify your Google account</b><p class='muted'>We use Google to confirm that your email really exists.</p><div id='googleButton'></div><p id='googleStatus' class='google-status'></p></div>";
+        String emailLabel=GOOGLE_CLIENT_ID.isEmpty()?"Email":"Email (filled in by Google)";
+        return layout("Register",null,"<section class='auth-wrap'><form class='panel auth-panel' autocomplete='off' onsubmit='submitRegister(event)'><p class='eyebrow'>JOIN THE MUMO COMMUNITY</p><h1>Create account</h1><div id='authAlert' class='alert hidden'></div>"+google+"<label>Full name<input id='regName' required maxlength='120'></label><label>"+emailLabel+"<input id='regEmail' name='mumo-new-email' type='email' autocomplete='off' readonly onfocus=\"this.removeAttribute('readonly')\" required></label><label>Mobile number"+phoneField("regPhone","")+"</label><label>Default delivery address<textarea id='regAddress' rows='2'></textarea></label><label>Password (at least 6 characters)<input id='regPassword' name='mumo-new-password' type='password' minlength='6' autocomplete='new-password' readonly onfocus=\"this.removeAttribute('readonly')\" required></label><button class='btn full' type='submit'>Create account</button><p class='form-foot'>Already registered? <a href='/login'>Sign in</a></p></form></section>");
+    }
+
+    /** Asks Google whether this sign-in token is real. Returns the verified email and name, or null. */
+    private static String[] verifyGoogleToken(String token){
+        if(token==null||!token.matches("[A-Za-z0-9._-]{20,4096}"))return null;
+        try{
+            HttpClient client=HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(8)).build();
+            HttpRequest req=HttpRequest.newBuilder(URI.create("https://oauth2.googleapis.com/tokeninfo?id_token="+URLEncoder.encode(token,StandardCharsets.UTF_8))).timeout(java.time.Duration.ofSeconds(10)).GET().build();
+            HttpResponse<String> res=client.send(req,HttpResponse.BodyHandlers.ofString());
+            if(res.statusCode()!=200)return null;
+            return checkGoogleClaims(res.body());
+        }catch(Exception e){System.err.println("Google verification failed: "+e.getMessage());return null;}
+    }
+    /** Checks the answer from Google: right app, Google-issued, email confirmed by Google. */
+    static String[] checkGoogleClaims(String body){
+        String aud=jsonField(body,"aud"),iss=jsonField(body,"iss"),email=jsonField(body,"email").toLowerCase(),verified=jsonField(body,"email_verified"),name=jsonField(body,"name");
+        long exp=0;try{exp=Long.parseLong(jsonField(body,"exp"));}catch(Exception ignored){}
+        boolean ok=aud.equals(GOOGLE_CLIENT_ID)&&(iss.equals("accounts.google.com")||iss.equals("https://accounts.google.com"))&&verified.equals("true")&&!email.isEmpty()&&exp>System.currentTimeMillis()/1000;
+        return ok?new String[]{email,name}:null;
+    }
 
     private static String renderOrdersPage(UserSession u){StringBuilder active=new StringBuilder(),history=new StringBuilder();try(Connection c=getConn();PreparedStatement p=c.prepareStatement("SELECT * FROM orders WHERE user_id=? ORDER BY created_at DESC")){p.setInt(1,u.id);try(ResultSet r=p.executeQuery()){while(r.next()){String status=r.getString("status");String card=orderCard(r);if(Set.of("Delivered","Completed","Cancelled").contains(status))history.append(card);else active.append(card);}}}catch(Exception e){return layout("My Orders",u,"<div class='panel'>Could not load orders: "+esc(e.getMessage())+"</div>");}return layout("My Orders",u,"<p class='eyebrow'>YOUR PURCHASES</p><h1>My Orders</h1><h2>Current orders</h2>"+(active.length()==0?"<p class='empty-state'>No active orders right now.</p>":active)+"<h2>Order history</h2>"+(history.length()==0?"<p class='empty-state'>No past orders yet.</p>":history));}
     private static String orderCard(ResultSet r)throws SQLException{String payload=receiptPayload(r);return "<article class='order-card' data-oid='"+r.getInt("id")+"'><div><b>"+esc(r.getString("order_code"))+"</b><span class='status'>"+esc(r.getString("status"))+"</span></div><p>"+esc(r.getString("created_at"))+" · "+esc(r.getString("fulfillment"))+"</p><strong>Total: ₱"+money(r.getDouble("total"))+"</strong><button class='btn btn-small' data-order='"+esc(payload)+"' onclick='openReceiptFromData(this)'>View receipt</button></article>";}
@@ -270,7 +317,7 @@ public class MumoServer {
 
     // API handlers
     private static void handleLogin(HttpExchange ex)throws IOException{if(!post(ex))return;Map<String,String>b=parseForm(readBody(ex));String emailKey=b.getOrDefault("email","").trim().toLowerCase();if(loginBlocked(emailKey)){sendJson(ex,429,errorJson("Too many failed attempts. Please wait 10 minutes and try again."));return;}try(Connection c=getConn();PreparedStatement p=c.prepareStatement("SELECT * FROM users WHERE email=?")){p.setString(1,b.getOrDefault("email","").trim().toLowerCase());try(ResultSet r=p.executeQuery()){if(r.next()&&verifyPassword(b.getOrDefault("password",""),r.getString("password_hash"))){UserSession u=new UserSession(r.getInt("id"),r.getString("name"),r.getString("email"),r.getString("phone"),r.getString("address"),r.getInt("is_admin")==1);LOGIN_FAILS.remove(emailKey);setSession(ex,u);sendJson(ex,200,"{\"ok\":true}");return;}}loginFailed(emailKey);sendJson(ex,401,errorJson("Invalid email or password."));}catch(Exception e){sendJson(ex,500,errorJson("Login failed. Check the database connection."));}}
-    private static void handleRegister(HttpExchange ex)throws IOException{if(!post(ex))return;Map<String,String>b=parseForm(readBody(ex));String name=b.getOrDefault("name","").trim(),email=b.getOrDefault("email","").trim().toLowerCase(),phone=b.getOrDefault("phone","").trim(),address=b.getOrDefault("address","").trim(),pass=b.getOrDefault("password","");if(!phone.matches("\\+639\\d{9}")){sendJson(ex,400,errorJson("Mobile number must be +63 followed by 10 digits starting with 9 (for example +639171234567)."));return;}if(name.isEmpty()||email.isEmpty()||pass.length()<6){sendJson(ex,400,errorJson("Complete the required fields. Password must be at least 6 characters."));return;}try(Connection c=getConn();PreparedStatement p=c.prepareStatement("INSERT INTO users(name,email,phone,address,password_hash,is_admin) VALUES(?,?,?,?,?,0)",Statement.RETURN_GENERATED_KEYS)){p.setString(1,name);p.setString(2,email);p.setString(3,phone);p.setString(4,address);p.setString(5,hashPassword(pass));p.executeUpdate();try(ResultSet r=p.getGeneratedKeys()){int id=r.next()?r.getInt(1):0;setSession(ex,new UserSession(id,name,email,phone,address,false));}sendJson(ex,200,"{\"ok\":true}");}catch(SQLIntegrityConstraintViolationException e){sendJson(ex,409,errorJson("That email address is already registered."));}catch(Exception e){sendJson(ex,500,errorJson("Registration failed. Check the database connection."));}}
+    private static void handleRegister(HttpExchange ex)throws IOException{if(!post(ex))return;Map<String,String>b=parseForm(readBody(ex));String name=b.getOrDefault("name","").trim(),email=b.getOrDefault("email","").trim().toLowerCase(),phone=b.getOrDefault("phone","").trim(),address=b.getOrDefault("address","").trim(),pass=b.getOrDefault("password","");if(!GOOGLE_CLIENT_ID.isEmpty()){String[] g=verifyGoogleToken(b.getOrDefault("google_credential",""));if(g==null){sendJson(ex,400,errorJson("Google verification failed or expired. Please click the Google button again."));return;}email=g[0];}if(!phone.matches("\\+639\\d{9}")){sendJson(ex,400,errorJson("Mobile number must be +63 followed by 10 digits starting with 9 (for example +639171234567)."));return;}if(name.isEmpty()||email.isEmpty()||pass.length()<6){sendJson(ex,400,errorJson("Complete the required fields. Password must be at least 6 characters."));return;}try(Connection c=getConn();PreparedStatement p=c.prepareStatement("INSERT INTO users(name,email,phone,address,password_hash,is_admin) VALUES(?,?,?,?,?,0)",Statement.RETURN_GENERATED_KEYS)){p.setString(1,name);p.setString(2,email);p.setString(3,phone);p.setString(4,address);p.setString(5,hashPassword(pass));p.executeUpdate();try(ResultSet r=p.getGeneratedKeys()){int id=r.next()?r.getInt(1):0;setSession(ex,new UserSession(id,name,email,phone,address,false));}sendJson(ex,200,"{\"ok\":true}");}catch(SQLIntegrityConstraintViolationException e){sendJson(ex,409,errorJson("That email address is already registered."));}catch(Exception e){sendJson(ex,500,errorJson("Registration failed. Check the database connection."));}}
     private static void handleLogout(HttpExchange ex)throws IOException{String sid=getCookie(ex,"MUMO_SID");if(sid!=null&&sid.length()<=64){try(Connection c=getConn();PreparedStatement p=c.prepareStatement("DELETE FROM sessions WHERE id=?")){p.setString(1,sid);p.executeUpdate();}catch(SQLException ignored){}}ex.getResponseHeaders().add("Set-Cookie","MUMO_SID=; Path=/; Max-Age=0; HttpOnly");sendJson(ex,200,"{\"ok\":true}");}
 
     private static void handleCreateOrder(HttpExchange ex)throws IOException{if(!post(ex))return;Map<String,String>b=parseForm(readBody(ex));UserSession u=getSession(ex);if(u==null){sendJson(ex,401,errorJson("Please create an account or log in to place an order."));return;}if(u.isAdmin){sendJson(ex,403,errorJson("Admin accounts cannot place orders."));return;}String customer=b.getOrDefault("customer","").trim(),phone=b.getOrDefault("phone","").trim(),fulfillment=b.getOrDefault("fulfillment","Pickup"),address=b.getOrDefault("address","").trim(),payment=b.getOrDefault("payment","Cash"),ref="";if(!payment.equals("Cash")&&!payment.equals("GCash")){sendJson(ex,400,errorJson("Choose a valid payment method."));return;}if(fulfillment.equals("Delivery")&&payment.equals("Cash")){sendJson(ex,400,errorJson("Cash payment is only available for pickup. Please choose online payment for delivery."));return;}if(!phone.matches("\\+639\\d{9}")){sendJson(ex,400,errorJson("Mobile number must be +63 followed by 10 digits starting with 9 (for example +639171234567)."));return;}if(customer.isEmpty()||phone.isEmpty()){sendJson(ex,400,errorJson("Name and phone number are required."));return;}if(!fulfillment.equals("Pickup")&&!fulfillment.equals("Delivery")){sendJson(ex,400,errorJson("Choose a valid fulfillment method."));return;}if(fulfillment.equals("Delivery")&&address.isEmpty()){sendJson(ex,400,errorJson("Delivery address is required."));return;}if(!payment.equals("Cash")&&!payment.equals("GCash")){sendJson(ex,400,errorJson("Choose a valid payment method."));return;}
