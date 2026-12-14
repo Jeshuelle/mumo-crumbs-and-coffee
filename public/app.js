@@ -509,7 +509,8 @@ async function buildProductParams() {
     category: document.getElementById('prodCategory').value.trim(),
     name: document.getElementById('prodName').value.trim(),
     description: document.getElementById('prodDesc').value.trim(),
-    options: JSON.stringify(options)
+    options: JSON.stringify(options),
+    bestSeller: document.getElementById('prodBest')?.checked ? '1' : '0'
   });
   const file = document.getElementById('prodImage').files[0];
   if (file) {

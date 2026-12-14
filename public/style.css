@@ -308,3 +308,5 @@ html { scroll-behavior:smooth; }
 .google-status { min-height:18px; margin:8px 0 0 !important; font-size:12px; font-weight:bold; }
 .google-status.ok { color:#1a7f37; }
 .google-status.bad { color:#b3261e; }
+
+.best-chip { display:inline-block; margin-left:6px; padding:2px 7px; background:var(--ink); color:#fff; font-size:10px; letter-spacing:1px; text-transform:uppercase; vertical-align:middle; }

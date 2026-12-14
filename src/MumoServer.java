@@ -108,7 +108,20 @@ public class MumoServer {
             s.execute("CREATE TABLE IF NOT EXISTS counters (name VARCHAR(40) PRIMARY KEY,value INT NOT NULL)");
             s.execute("INSERT IGNORE INTO counters(name,value) SELECT 'order', COALESCE(MAX(id),0) FROM orders");
             s.execute("DELETE FROM sessions WHERE created_at < (NOW() - INTERVAL 30 DAY)");
+            addBestSellerColumn(c);
         } catch(Exception e) { System.err.println("Database setup failed: " + e.getMessage()); }
+    }
+
+    /** Adds the best_seller column the first time. Products named on the starter list are switched on once; after that the admin decides. */
+    private static void addBestSellerColumn(Connection c) throws SQLException {
+        try (Statement s = c.createStatement()) { s.executeQuery("SELECT best_seller FROM products LIMIT 1").close(); return; }
+        catch (SQLException missing) { /* column does not exist yet */ }
+        try (Statement s = c.createStatement()) { s.execute("ALTER TABLE products ADD COLUMN best_seller TINYINT(1) NOT NULL DEFAULT 0"); }
+        List<Integer> ids = new ArrayList<>();
+        try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT id,name FROM products")) {
+            while (r.next()) if (STARTER_BEST_SELLERS.contains(nameKey(r.getString("name")))) ids.add(r.getInt("id"));
+        }
+        for (int id : ids) try (PreparedStatement p = c.prepareStatement("UPDATE products SET best_seller=1 WHERE id=?")) { p.setInt(1, id); p.executeUpdate(); }
     }
 
     private static void handlePages(HttpExchange ex) throws IOException {
@@ -165,7 +178,7 @@ public class MumoServer {
     private static String renderHomePage(UserSession u) {
         Map<String,List<Map<String,String>>> groups=new LinkedHashMap<>();
         try(Connection c=getConn();Statement s=c.createStatement();ResultSet r=s.executeQuery("SELECT * FROM products ORDER BY id")) {
-            while(r.next()){Map<String,String> p=new HashMap<>(); p.put("id",r.getString("id"));p.put("category",r.getString("category"));p.put("name",r.getString("name"));p.put("description",r.getString("description"));p.put("image",r.getString("image"));p.put("prices_json",r.getString("prices_json"));groups.computeIfAbsent(p.get("category"),k->new ArrayList<>()).add(p);}
+            while(r.next()){Map<String,String> p=new HashMap<>(); p.put("id",r.getString("id"));p.put("category",r.getString("category"));p.put("name",r.getString("name"));p.put("description",r.getString("description"));p.put("image",r.getString("image"));p.put("prices_json",r.getString("prices_json"));p.put("best_seller",String.valueOf(r.getInt("best_seller")));groups.computeIfAbsent(p.get("category"),k->new ArrayList<>()).add(p);}
         } catch(Exception e){return layout("Menu",u,"<section class='panel'><h2>Unable to load menu</h2><p>Check your database connection and products table.</p><small>"+esc(e.getMessage())+"</small></section>");}
         StringBuilder h=new StringBuilder();
         h.append("<section class='hero'><div><p class='eyebrow'>CRUMBS & COFFEE</p><h1>A little comfort<br>in every cup.</h1><p>Freshly baked pastries and handcrafted drinks, made for your everyday pause.</p><a class='btn' href='#menu'>Explore the menu</a></div><div class='hero-stamp'>BAKED<br>FRESH<br>DAILY</div></section>");
@@ -180,8 +193,8 @@ public class MumoServer {
         h.append("</section>"); return layout("Menu",u,h.toString());
     }
 
-    /** Products that get the black "BEST SELLER" banner. Matched by name (capital letters and spaces do not matter). */
-    private static final Set<String> BEST_SELLERS = new HashSet<>(Arrays.asList(
+    /** Only used once, to switch on the first best sellers. After that the admin sets them on the Products page. */
+    private static final Set<String> STARTER_BEST_SELLERS = new HashSet<>(Arrays.asList(
         "orange americano","spanish latte","mumo blend","matcha latte","basil honey citron","coco blue sky",
         "salted caramel","chips and coffee","ube cheesecake frappe","coffee jelly tiramisu","cheesy beef lasagna",
         "brigadeiro","cloud cake","chips and nuts","oatmeal revel","classic burnt","ube parmesan"));
@@ -191,7 +204,7 @@ public class MumoServer {
     private static String productCardHtml(Map<String,String> p,String category){
         Map<String,Double> prices=parsePrices(p.get("prices_json")); if(prices.isEmpty())prices.put("Regular",0.0);
         String image=normalizeImg(p.get("image")); double first=prices.values().iterator().next();
-        boolean best=BEST_SELLERS.contains(nameKey(p.get("name")));
+        boolean best="1".equals(p.get("best_seller"));
         StringBuilder h=new StringBuilder();
         h.append("<article class='product-card' data-cat='").append(esc(category.toLowerCase())).append("' data-name='").append(esc(p.get("name").toLowerCase())).append("' data-desc='").append(esc(nullToEmpty(p.get("description")).toLowerCase())).append("'>");
         h.append("<div class='product-media'>");
@@ -292,7 +305,7 @@ public class MumoServer {
                 StringBuilder opts=new StringBuilder();
                 for(Map.Entry<String,Double> e:parsePrices(r.getString("prices_json")).entrySet())opts.append("<span class='opt-chip'>").append(esc(e.getKey())).append(" · ₱").append(money(e.getValue())).append("</span>");
                 rows.append("<tr><td>").append(image.isEmpty()?"<div class='thumb thumb-empty'>MUMO</div>":"<img class='thumb' src='"+esc(image)+"' alt=''>")
-                    .append("</td><td><b>").append(esc(r.getString("name"))).append("</b><br><small class='muted'>").append(esc(nullToEmpty(r.getString("description")))).append("</small></td><td>")
+                    .append("</td><td><b>").append(esc(r.getString("name"))).append("</b>").append(r.getInt("best_seller")==1?" <span class='best-chip'>Best seller</span>":"").append("<br><small class='muted'>").append(esc(nullToEmpty(r.getString("description")))).append("</small></td><td>")
                     .append(esc(cat)).append("</td><td>").append(opts).append("</td><td><div class='admin-actions'><button class='btn btn-small btn-light' type='button' onclick=\"window.location.href='/admin/products/edit?id=").append(r.getInt("id")).append("'\">Edit</button><button class='btn btn-small btn-danger' onclick='deleteProduct(")
                     .append(r.getInt("id")).append(", ").append(esc(js(r.getString("name")))).append(")'>Delete</button></div></td></tr>");
             }
@@ -303,6 +316,7 @@ public class MumoServer {
             +"<label>Product name<input id='prodName' required maxlength='160'></label></div><datalist id='categoryList'>"+cats+"</datalist>"
             +"<label>Description (optional)<textarea id='prodDesc' rows='2' maxlength='300'></textarea></label>"
             +"<label>Photo (optional, resized automatically)<input id='prodImage' type='file' accept='image/png,image/jpeg,image/webp,image/gif'></label>"
+            +"<label class='check-row'><input type='checkbox' id='prodBest'> Best seller (shows a black banner on the photo)</label>"
             +"<p class='field-title'>Options &amp; prices</p><div id='optionRows'>"+optionRowHtml("Regular")+"</div>"
             +"<button type='button' class='btn btn-small btn-light' onclick='addOptionRow()'>+ Add option</button>"
             +"<p class='muted small'>Use more than one option for sizes or temperatures, for example Hot 12oz and Iced 16oz.</p>"
@@ -418,12 +432,12 @@ public class MumoServer {
         try{id=Integer.parseInt(idText.trim());}catch(NumberFormatException e){return layout("Products",u,"<div class='panel'><p>That product could not be found.</p><a class='btn' href='/admin/products'>Back to products</a></div>");}
         StringBuilder cats=new StringBuilder();
         String category="",name="",desc="",image="",prices="";
-        boolean found=false;
+        boolean found=false,best=false;
         try(Connection c=getConn()){
             try(PreparedStatement p=c.prepareStatement("SELECT * FROM products WHERE id=?")){
                 p.setInt(1,id);
                 try(ResultSet r=p.executeQuery()){
-                    if(r.next()){found=true;category=r.getString("category");name=r.getString("name");desc=nullToEmpty(r.getString("description"));image=nullToEmpty(r.getString("image"));prices=nullToEmpty(r.getString("prices_json"));}
+                    if(r.next()){found=true;category=r.getString("category");name=r.getString("name");desc=nullToEmpty(r.getString("description"));image=nullToEmpty(r.getString("image"));prices=nullToEmpty(r.getString("prices_json"));best=r.getInt("best_seller")==1;}
                 }
             }
             if(found)try(Statement st=c.createStatement();ResultSet r=st.executeQuery("SELECT DISTINCT category FROM products ORDER BY category")){
@@ -441,6 +455,7 @@ public class MumoServer {
             +"<div class='form-grid'><label>Category<input id='prodCategory' list='categoryList' required maxlength='80' value='"+esc(category)+"'></label>"
             +"<label>Product name<input id='prodName' required maxlength='160' value='"+esc(name)+"'></label></div><datalist id='categoryList'>"+cats+"</datalist>"
             +"<label>Description (optional)<textarea id='prodDesc' rows='2' maxlength='300'>"+esc(desc)+"</textarea></label>"
+            +"<label class='check-row'><input type='checkbox' id='prodBest'"+(best?" checked":"")+"> Best seller (shows a black banner on the photo)</label>"
             +"<p class='field-title'>Photo</p>"+photo
             +"<label>Upload a new photo (optional, resized automatically)<input id='prodImage' type='file' accept='image/png,image/jpeg,image/webp,image/gif'></label>"
             +"<p class='field-title'>Options &amp; prices</p><div id='optionRows'>"+rows+"</div>"
@@ -478,8 +493,8 @@ public class MumoServer {
             String image=oldImage;
             if(!newImage.isEmpty())image=newImage;
             else if("1".equals(b.get("removeImage")))image="";
-            try(PreparedStatement p=c.prepareStatement("UPDATE products SET category=?,name=?,description=?,image=?,prices_json=? WHERE id=?")){
-                p.setString(1,category);p.setString(2,name);p.setString(3,desc);p.setString(4,image);p.setString(5,buildPricesJson(opts));p.setInt(6,id);
+            try(PreparedStatement p=c.prepareStatement("UPDATE products SET category=?,name=?,description=?,image=?,prices_json=?,best_seller=? WHERE id=?")){
+                p.setString(1,category);p.setString(2,name);p.setString(3,desc);p.setString(4,image);p.setString(5,buildPricesJson(opts));p.setInt(6,"1".equals(b.get("bestSeller"))?1:0);p.setInt(7,id);
                 p.executeUpdate();
             }
             if(!image.equals(oldImage))deleteOldProductImage(oldImage);
@@ -501,8 +516,8 @@ public class MumoServer {
         try{opts=parseOptions(b.get("options"));}catch(IllegalArgumentException e){sendJson(ex,400,errorJson(e.getMessage()));return;}
         String imagePath;
         try{imagePath=saveProductImage(b);}catch(IllegalArgumentException e){sendJson(ex,400,errorJson(e.getMessage()));return;}
-        try(Connection c=getConn();PreparedStatement p=c.prepareStatement("INSERT INTO products(category,name,description,image,prices_json) VALUES(?,?,?,?,?)")){
-            p.setString(1,category);p.setString(2,name);p.setString(3,desc);p.setString(4,imagePath);p.setString(5,buildPricesJson(opts));
+        try(Connection c=getConn();PreparedStatement p=c.prepareStatement("INSERT INTO products(category,name,description,image,prices_json,best_seller) VALUES(?,?,?,?,?,?)")){
+            p.setString(1,category);p.setString(2,name);p.setString(3,desc);p.setString(4,imagePath);p.setString(5,buildPricesJson(opts));p.setInt(6,"1".equals(b.get("bestSeller"))?1:0);
             p.executeUpdate();
         }catch(Exception e){sendJson(ex,500,errorJson("Could not add the product. Check your database connection."));return;}
         sendJson(ex,200,"{\"ok\":true}");
@@ -530,7 +545,7 @@ public class MumoServer {
             while(r.next()){
                 String image=nullToEmpty(r.getString("image"));
                 if(image.startsWith("/img/"))image="";
-                sb.append(clean(r.getString("category"))).append('\t').append(clean(r.getString("name"))).append('\t').append(clean(r.getString("description"))).append('\t').append(clean(image)).append('\t').append(clean(r.getString("prices_json"))).append('\n');
+                sb.append(clean(r.getString("category"))).append('\t').append(clean(r.getString("name"))).append('\t').append(clean(r.getString("description"))).append('\t').append(clean(image)).append('\t').append(clean(r.getString("prices_json"))).append('\t').append(r.getInt("best_seller")==1?"1":"0").append('\n');
             }
         }catch(SQLException e){sendHtml(ex,"Could not export the menu.");return;}
         byte[] d=sb.toString().getBytes(StandardCharsets.UTF_8);
@@ -556,7 +571,7 @@ public class MumoServer {
                 boolean exists;
                 try(PreparedStatement p=c.prepareStatement("SELECT id FROM products WHERE category=? AND name=?")){p.setString(1,f[0]);p.setString(2,f[1]);try(ResultSet r=p.executeQuery()){exists=r.next();}}
                 if(exists){skipped++;continue;}
-                try(PreparedStatement p=c.prepareStatement("INSERT INTO products(category,name,description,image,prices_json) VALUES(?,?,?,?,?)")){p.setString(1,f[0]);p.setString(2,f[1]);p.setString(3,f[2]);p.setString(4,f[3]);p.setString(5,f[4]);p.executeUpdate();added++;}
+                try(PreparedStatement p=c.prepareStatement("INSERT INTO products(category,name,description,image,prices_json,best_seller) VALUES(?,?,?,?,?,?)")){p.setString(1,f[0]);p.setString(2,f[1]);p.setString(3,f[2]);p.setString(4,f[3]);p.setString(5,f[4]);p.setInt(6,f.length>5&&"1".equals(f[5].trim())?1:0);p.executeUpdate();added++;}
             }
         }catch(Exception e){sendJson(ex,500,errorJson("Could not import the menu: "+e.getMessage()));return;}
         sendJson(ex,200,"{\"ok\":true,\"added\":"+added+",\"skipped\":"+skipped+",\"invalid\":"+bad+"}");
